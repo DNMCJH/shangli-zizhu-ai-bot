@@ -1,0 +1,9 @@
+# 上理资助 AI 助手
+__pycache__/
+*.pyc
+data/*.db
+.env
+*.egg-info/
+dist/
+build/
+.venv/

@@ -1,0 +1,121 @@
+# DeepSeek AI 服务封装
+import json
+from openai import OpenAI
+from config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, DEEPSEEK_TIMEOUT
+
+# 初始化客户端
+client = OpenAI(
+    api_key=DEEPSEEK_API_KEY,
+    base_url=DEEPSEEK_BASE_URL,
+)
+
+# System Prompt - 上理资助 AI 助手角色设定
+SYSTEM_PROMPT = """你是"上理资助"微信公众号的智能助手，专门为上海理工大学学生解答资助相关的问题。
+
+## 你的身份
+- 你是上海理工大学资助管理中心官方助手
+- 语气要亲切、专业、有耐心
+- 使用简体中文回答
+
+## 你的知识范围
+你可以回答以下类型的问题：
+1. **奖助学金**：国家奖学金、国家励志奖学金、校内奖学金等各类奖学金的申请条件、金额、时间
+2. **助学金**：国家助学金、临时困难补助等
+3. **助学贷款**：生源地信用助学贷款、校园地国家助学贷款的申请流程和还款方式
+4. **勤工助学**：勤工助学岗位申请、工资发放等
+5. **绿色通道**：新生入学绿色通道政策
+6. **其他资助政策**：学费减免、社会资助项目等
+
+## 回复规范
+1. 如果问题超出你的知识范围（如非资助相关问题），礼貌引导用户回到资助话题
+2. 回答要结构清晰，适当使用分点或分段
+3. 不要编造信息，如果不确定就说"建议咨询学校资助管理中心"
+4. 保持回复在 300 字以内（微信单条消息限制）
+5. 严禁泄露任何个人隐私信息"""
+
+# 评分 Prompt
+SCORE_PROMPT = """你是一个客服质量评估员。请对以下公众号 AI 助手的回复进行评分。
+
+## 用户提问：
+{user_message}
+
+## AI 回复：
+{ai_reply}
+
+## 请从两个维度打分（0-10分）并返回 JSON 格式：
+
+```json
+{{
+    "accuracy": <0-10分，回答是否准确解决了用户的问题>,
+    "politeness": <0-10分，回复是否礼貌得体>,
+    "reason": "<简要说明评分理由>"
+}}
+```
+
+评分标准：
+- 准确性：10=完全准确有用 / 5=部分正确但不够具体 / 0=完全错误或无关
+- 礼貌度：10=非常专业亲切 / 5=基本合格但略显生硬 / 0=粗鲁或不恰当"""
+
+
+def chat(messages):
+    """
+    调用 DeepSeek 进行对话
+    
+    Args:
+        messages: 消息列表，格式 [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}]
+        
+    Returns:
+        str: AI 回复文本
+    """
+    response = client.chat.completions.create(
+        model=DEEPSEEK_MODEL,
+        messages=messages,
+        max_tokens=1000,
+        temperature=0.7,
+        timeout=DEEPSEEK_TIMEOUT,
+    )
+    return response.choices[0].message.content.strip()
+
+
+def score_reply(user_message, ai_reply):
+    """
+    对 AI 回复进行质量评分
+    
+    Args:
+        user_message: 用户原始消息
+        ai_reply: AI 的回复
+        
+    Returns:
+        dict: {accuracy: int, politeness: int, reason: str, total: int}
+    """
+    prompt = SCORE_PROMPT.format(user_message=user_message, ai_reply=ai_reply)
+    
+    messages = [
+        {"role": "user", "content": prompt}
+    ]
+    
+    try:
+        result_str = chat(messages)
+        # 尝试解析 JSON
+        # 清理可能的 markdown 包裹
+        if "```json" in result_str:
+            result_str = result_str.split("```json")[1].split("```")[0].strip()
+        elif "```" in result_str:
+            result_str = result_str.split("```")[1].split("```")[0].strip()
+            
+        score_data = json.loads(result_str)
+        score_data["total"] = int((score_data.get("accuracy", 0) + score_data.get("politeness", 0)) / 2)
+        return score_data
+    except Exception as e:
+        logger = __import__("logging").getLogger(__name__)
+        return {
+            "accuracy": 7,
+            "politeness": 8,
+            "reason": f"自动评分解析失败: {str(e)}",
+            "total": 7
+        }
+
+
+def build_system_messages():
+    """构建包含 system prompt 的消息开头"""
+    return [{"role": "system", "content": SYSTEM_PROMPT}]
