@@ -304,6 +304,100 @@ def api_kb_init_sample():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+# ==================== 爬虫管理 API ====================
+
+@app.route("/api/kb/crawl", methods=["POST"])
+def api_kb_crawl():
+    """手动触发一次爬虫任务（抓取上理官网资助通知并入库）"""
+    data = request.get_json(silent=True) or {}
+    force_all = data.get("force", False)
+
+    try:
+        from services.kb_crawler import run_crawler
+        # 在后台线程中运行（爬虫可能耗时较长）
+        import threading
+        
+        def _crawl_task():
+            try:
+                report = run_crawler(force_all=force_all)
+                # 如果有新内容，发 QQ 通知
+                if report["summary"]["added_to_kb"] > 0:
+                    try:
+                        msg = f"🕷️ 知识库自动更新完成！\n"
+                        msg += f"📊 发现 {report['summary']['total_found']} 条通知\n"
+                        msg += f"✅ 新增入库 {report['summary']['added_to_kb']} 篇文档\n"
+                        for doc in report["new_documents"][:5]:
+                            msg += f"  • {doc['title']}\n"
+                        if report['summary']['added_to_kb'] > 5:
+                            msg += f"  ... 等 {report['summary']['added_to_kb']} 篇\n"
+                        qq_notifier.send_group_message(msg)
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.error(f"爬虫任务异常: {e}")
+
+        thread = threading.Thread(target=_crawl_task, daemon=True)
+        thread.start()
+
+        return jsonify({
+            "success": True,
+            "message": "爬虫任务已启动（后台运行）",
+            "force_mode": force_all,
+        })
+    except Exception as e:
+        logger.error(f"触发爬虫失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/crawl/sync", methods=["POST"])
+def api_kb_crawl_sync():
+    """同步执行爬虫任务（等待完成后返回结果，用于调试）"""
+    data = request.get_json(silent=True) or {}
+    force_all = data.get("force", False)
+
+    try:
+        from services.kb_crawler import run_crawler
+        report = run_crawler(force_all=force_all)
+        return jsonify({"success": True, **report})
+    except Exception as e:
+        logger.error(f"同步爬虫失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/crawl/status", methods=["GET"])
+def api_crawl_status():
+    """获取爬虫状态和历史日志"""
+    try:
+        from services.kb_crawler import get_crawler
+        crawler = get_crawler()
+        state = crawler.state
+
+        recent_logs = state.get_recent_logs(10)
+
+        return jsonify({
+            "success": True,
+            "crawled_urls_count": state.get_crawled_count(),
+            "recent_logs": recent_logs,
+        })
+    except Exception as e:
+        logger.error(f"获取爬虫状态失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/crawl/sources", methods=["GET"])
+def api_crawl_sources():
+    """获取已配置的数据源列表"""
+    from services.kb_crawler import DATA_SOURCES
+    sources = []
+    for s in DATA_SOURCES:
+        sources.append({
+            "name": s["name"],
+            "url": s["list_url"],
+            "enabled": s.get("enabled", True),
+        })
+    return jsonify({"success": True, "sources": sources})
+
+
 # ==================== 启动服务 ====================
 
 if __name__ == "__main__":

@@ -362,7 +362,7 @@ class _APIEmbeddingClient:
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         all_embeddings = []
-        batch_size = 20
+        batch_size = 10  # DeepSeek API limit: max 10 per request
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
             retries = 3
