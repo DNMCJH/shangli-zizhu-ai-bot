@@ -88,8 +88,8 @@ def wechat_callback():
         # 获取历史上下文
         history = conversation_service.get_history(user_openid)
         
-        # 构建消息列表
-        messages = build_system_messages()
+        # 构建消息列表（传入 user_message 用于 RAG 检索）
+        messages = build_system_messages(user_query=user_message)
         for item in history:
             messages.append({"role": item["role"], "content": item["content"]})
         
@@ -200,6 +200,108 @@ def api_qq_send_test():
 def health_check():
     """健康检查端点"""
     return jsonify({"status": "healthy"})
+
+
+# ==================== 知识库管理 API ====================
+
+@app.route("/api/kb/stats", methods=["GET"])
+def api_kb_stats():
+    """获取知识库统计信息"""
+    from services.knowledge_base import get_knowledge_base
+    kb = get_knowledge_base()
+    return jsonify(kb.get_stats())
+
+
+@app.route("/api/kb/documents", methods=["GET"])
+def api_kb_list():
+    """列出所有已添加的知识库文档"""
+    from services.knowledge_base import get_knowledge_base
+    kb = get_knowledge_base()
+    return jsonify(kb.list_documents())
+
+
+@app.route("/api/kb/add_text", methods=["POST"])
+def api_kb_add_text():
+    """通过文本内容添加文档到知识库"""
+    data = request.get_json(silent=True) or {}
+    content = data.get("content", "")
+    filename = data.get("filename", "未命名文档.txt")
+    source = data.get("source", "")
+
+    if not content.strip():
+        return jsonify({"success": False, "error": "内容不能为空"}), 400
+
+    try:
+        from services.knowledge_base import get_knowledge_base
+        kb = get_knowledge_base()
+        result = kb.add_document(content, filename, source)
+        return jsonify({"success": True, **result})
+    except Exception as e:
+        logger.error(f"添加知识库文档失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/delete/<doc_id>", methods=["DELETE"])
+def api_kb_delete(doc_id):
+    """从知识库删除文档"""
+    try:
+        from services.knowledge_base import get_knowledge_base
+        kb = get_knowledge_base()
+        kb.remove_document(doc_id)
+        return jsonify({"success": True, "message": f"文档 {doc_id} 已删除"})
+    except Exception as e:
+        logger.error(f"删除知识库文档失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/search", methods=["GET"])
+def api_kb_search():
+    """测试知识库检索（调试用）"""
+    query = request.args.get("q", "")
+    top_k = request.args.get("top_k", 3, type=int)
+
+    if not query:
+        return jsonify({"success": False, "error": "缺少查询参数 q"}), 400
+
+    try:
+        from services.knowledge_base import get_knowledge_base
+        kb = get_knowledge_base()
+        results = kb.search(query, top_k=top_k)
+        return jsonify({"success": True, "query": query, "results": results})
+    except Exception as e:
+        logger.error(f"知识库检索失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/kb/init_sample", methods=["POST"])
+def api_kb_init_sample():
+    """初始化示例知识库（加载 data/knowledge/ 目录下的样例文件）"""
+    try:
+        from services.knowledge_base import get_knowledge_base
+        kb = get_knowledge_base()
+        knowledge_dir = kb.knowledge_dir
+
+        if not os.path.exists(knowledge_dir):
+            return jsonify({"success": False, "error": "知识库目录不存在"})
+
+        added = []
+        for filename in os.listdir(knowledge_dir):
+            filepath = os.path.join(knowledge_dir, filename)
+            if os.path.isfile(filepath) and not filename.startswith("."):
+                try:
+                    result = kb.add_document_from_file(filepath)
+                    added.append(result)
+                except Exception as e:
+                    logger.warning(f"跳过文件 {filename}: {e}")
+
+        return jsonify({
+            "success": True,
+            "message": f"已加载 {len(added)} 个文档",
+            "documents": added,
+        })
+    except Exception as e:
+        logger.error(f"初始化知识库失败: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 # ==================== 启动服务 ====================

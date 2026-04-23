@@ -55,3 +55,15 @@ FALLBACK_REPLY = os.getenv(
     "FALLBACK_REPLY",
     "您好！我是上理资助智能助手，正在为您查询信息。如果回复较慢，请稍后再次提问~"
 )
+
+# ==================== RAG 知识库配置 ====================
+# Embedding 模型（sentence-transformers）
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "paraphrase-multilingual-MiniLM-L12-v2")
+
+# 文本切片参数
+KB_CHUNK_SIZE = int(os.getenv("KB_CHUNK_SIZE", "500"))       # 每块最大字数
+KB_CHUNK_OVERLAP = int(os.getenv("KB_CHUNK_OVERLAP", "100"))  # 块之间重叠
+KB_TOP_K = int(os.getenv("KB_TOP_K", "3"))                     # 检索返回数量
+
+# 是否启用 RAG（关闭后 AI 仅靠 System Prompt 回答）
+RAG_ENABLED = os.getenv("RAG_ENABLED", "True").lower() == "true"

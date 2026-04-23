@@ -33,6 +33,24 @@ SYSTEM_PROMPT = """你是"上理资助"微信公众号的智能助手，专门�
 4. 保持回复在 300 字以内（微信单条消息限制）
 5. 严禁泄露任何个人隐私信息"""
 
+# RAG 增强版 System Prompt（包含知识库上下文时使用）
+RAG_SYSTEM_PROMPT_TEMPLATE = """你是"上理资助"微信公众号的智能助手，专门为上海理工大学学生解答资助相关的问题。
+
+## 你的身份
+- 你是上海理工大学资助管理中心官方助手
+- 语气要亲切、专业、有耐心
+- 使用简体中文回答
+
+## 参考资料（请基于以下资料回答问题）
+{knowledge_context}
+
+## 回复规范
+1. **优先基于参考资料回答**，不要编造参考资料中没有的信息
+2. 如果参考资料不足以回答，可以说"根据现有资料..."并给出已知部分
+3. 回答要结构清晰，适当使用分点或分段
+4. 保持回复在 300 字以内（微信单条消息限制）
+5. 严禁泄露任何个人隐私信息"""
+
 # 评分 Prompt
 SCORE_PROMPT = """你是一个客服质量评估员。请对以下公众号 AI 助手的回复进行评分。
 
@@ -116,6 +134,32 @@ def score_reply(user_message, ai_reply):
         }
 
 
-def build_system_messages():
-    """构建包含 system prompt 的消息开头"""
-    return [{"role": "system", "content": SYSTEM_PROMPT}]
+def build_system_messages(user_query: str = None, use_rag: bool = True):
+    """
+    构建包含 system prompt 的消息开头
+    
+    Args:
+        user_query: 用户的问题文本（用于 RAG 检索）
+        use_rag: 是否启用知识库检索增强
+    """
+    # 尝试 RAG 检索
+    knowledge_context = ""
+    if use_rag and user_query:
+        try:
+            from services.knowledge_base import get_knowledge_base
+            kb = get_knowledge_base()
+            knowledge_context = kb.build_context_for_query(user_query)
+        except Exception as e:
+            logger = __import__("logging").getLogger(__name__)
+            logger.warning(f"RAG 检索失败，回退到普通模式: {e}")
+
+    if knowledge_context.strip():
+        # 有知识库上下文 → 使用 RAG 增强 Prompt
+        system_content = RAG_SYSTEM_PROMPT_TEMPLATE.format(
+            knowledge_context=knowledge_context
+        )
+    else:
+        # 无知识库上下文 → 使用基础 Prompt
+        system_content = SYSTEM_PROMPT
+
+    return [{"role": "system", "content": system_content}]
