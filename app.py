@@ -70,7 +70,7 @@ def wechat_callback():
         
         if keyword_reply:
             # 命中关键词 → 直接返回固定回复
-            reply_xml = build_text_reply(user_openid, config.WECHAT_APP_ID, keyword_reply)
+            reply_xml = build_text_reply(user_openid, None, keyword_reply)
             
             # 记录日志 + QQ 异步通知
             conversation_service.add_message(user_openid, "user", user_message)
@@ -100,7 +100,7 @@ def wechat_callback():
         conversation_service.add_message(user_openid, "assistant", ai_reply)
         
         # 构建响应 XML
-        reply_xml = build_text_reply(user_openid, config.WECHAT_APP_ID, ai_reply)
+        reply_xml = build_text_reply(user_openid, None, ai_reply)
         
         # 记录日志 + 评分 + QQ 异步通知
         def _async_log_and_notify():
@@ -131,7 +131,7 @@ def wechat_callback():
         logger.error(f"消息处理异常: {e}", exc_info=True)
         # 返回兜底回复
         user_openid = get_user_openid(parse_xml(request.data)) if request.data else "unknown"
-        return build_text_reply(user_openid, config.WECHAT_APP_ID, config.FALLBACK_REPLY)
+        return build_text_reply(user_openid, None, config.FALLBACK_REPLY)
 
 
 # ==================== 管理面板 API 路由 ====================

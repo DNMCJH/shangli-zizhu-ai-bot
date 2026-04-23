@@ -1,7 +1,7 @@
 # XML 消息解析与构建
 import xml.etree.ElementTree as ET
 import time
-from config import WECHAT_APP_ID
+from config import WECHAT_ORIGINAL_ID
 
 
 def parse_xml(xml_str):
@@ -38,7 +38,7 @@ def build_text_reply(to_user, from_user, content):
     
     xml = f"""<xml>
 <ToUserName><![CDATA[{to_user}]]></ToUserName>
-<FromUserName><![CDATA[{from_user}]]></FromUserName>
+<FromUserName><![CDATA[{WECHAT_ORIGINAL_ID}]]></FromUserName>
 <CreateTime>{timestamp}</CreateTime>
 <MsgType><![CDATA[text]]></MsgType>
 <Content><![CDATA[{content}]]></Content>
