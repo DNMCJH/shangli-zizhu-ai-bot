@@ -184,6 +184,18 @@ def api_qq_status():
     return jsonify({"connected": ok, "info": info})
 
 
+@app.route("/api/qq/send_test", methods=["POST"])
+def api_qq_send_test():
+    """同步发送 QQ 群消息测试接口（用于排查）"""
+    try:
+        result = qq_notifier.send_group_message(
+            "🔧 Railway 排查测试 - 如果你看到这条消息，说明全链路打通了！"
+        )
+        return jsonify({"success": result})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route("/api/health")
 def health_check():
     """健康检查端点"""
