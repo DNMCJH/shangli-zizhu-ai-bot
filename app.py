@@ -122,7 +122,7 @@ def wechat_callback():
                 logger.error(f"异步处理失败: {e}")
         
         import threading
-        thread = threading.Thread(target=_async_log_and_notify, daemon=True)
+        thread = threading.Thread(target=_async_log_and_notify, daemon=False)
         thread.start()
         
         return reply_xml
