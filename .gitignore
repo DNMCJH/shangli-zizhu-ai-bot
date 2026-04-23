@@ -7,3 +7,5 @@ data/*.db
 dist/
 build/
 .venv/
+tunnel_*.txt
+napcat_config.*
