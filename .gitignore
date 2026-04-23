@@ -1,11 +1,66 @@
-# 上理资助 AI 助手
+# ═══════════════════════════════════════
+#  上理资助 AI 自动回复系统 - .gitignore
+#  敏感信息保护 + 常规忽略规则
+# ═══════════════════════════════════════
+
+# ─── Python ──
 __pycache__/
 *.pyc
-data/*.db
-.env
+*.pyo
 *.egg-info/
 dist/
 build/
 .venv/
-tunnel_*.txt
+venv/
+
+# ─── 数据库（含用户交互数据）───
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# ─── 🔒 敏感配置（绝不能提交！）───
+# config.py 包含：API Key、AppSecret、Token 等机密
+# 应使用 .env 文件或环境变量替代硬编码
+config.py
+
+# 环境变量文件（本地开发用，含真实密钥）
+.env
+.env.local
+.env.production
+*.env
+
+# ─── 测试/临时文件 ──
+test_*.js          # 测试脚本（可能含硬编码地址）
+generate_*.py      # 文档生成脚本（含敏感内容）
+tunnel_*.txt       # Cloudflare Tunnel 临时地址（每次重启会变）
+
+# NapCat 配置（含 QQ 账号 token）
 napcat_config.*
+
+# ─── IDE / 编辑器 ──
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ─── OS 文件 ──
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ─── 日志 ──
+*.log
+logs/
+
+# ─── Railway 部署产物（自动生成）───
+# railway.json 可以提交（不含密钥），但部署日志不提交
+
+# ─── Node.js（前端构建）───
+node_modules/
+dashboard/dist/
+
+# ─── 文档输出（可重新生成）───
+# F 盘的 .docx 输出不在此仓库内，但以防万一
+*.docx
+!docs/*.docx
