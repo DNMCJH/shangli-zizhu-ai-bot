@@ -1,17 +1,24 @@
 # XML 消息解析与构建
 import xml.etree.ElementTree as ET
 import time
+import logging
 from config import WECHAT_ORIGINAL_ID
+
+logger = logging.getLogger(__name__)
 
 
 def parse_xml(xml_str):
     """
     解析微信推送的 XML 消息
-    
+
     Returns:
         dict: 包含消息字段的字典
     """
-    root = ET.fromstring(xml_str)
+    try:
+        root = ET.fromstring(xml_str)
+    except ET.ParseError as e:
+        logger.error(f"XML 解析失败: {e}")
+        return {}
     msg = {}
     for child in root:
         msg[child.tag] = child.text

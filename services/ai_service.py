@@ -1,7 +1,10 @@
 # AI 服务封装（支持阿里云百炼 / DeepSeek 等兼容 OpenAI 格式的平台）
 import json
-from openai import OpenAI
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT
+import logging
+from openai import OpenAI, APITimeoutError, APIConnectionError, RateLimitError
+from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, FALLBACK_REPLY
+
+logger = logging.getLogger(__name__)
 
 # 初始化客户端
 client = OpenAI(
@@ -78,21 +81,34 @@ SCORE_PROMPT = """你是一个客服质量评估员。请对以下公众号 AI �
 def chat(messages):
     """
     调用 AI（阿里云百炼 Qwen-Turbo）进行对话
-    
+
     Args:
         messages: 消息列表，格式 [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}]
-        
+
     Returns:
         str: AI 回复文本
     """
-    response = client.chat.completions.create(
-        model=AI_MODEL,
-        messages=messages,
-        max_tokens=1000,
-        temperature=0.7,
-        timeout=AI_TIMEOUT,
-    )
-    return response.choices[0].message.content.strip()
+    try:
+        response = client.chat.completions.create(
+            model=AI_MODEL,
+            messages=messages,
+            max_tokens=1000,
+            temperature=0.7,
+            timeout=AI_TIMEOUT,
+        )
+        return response.choices[0].message.content.strip()
+    except APITimeoutError:
+        logger.warning(f"AI 调用超时 (>{AI_TIMEOUT}s)")
+        return FALLBACK_REPLY
+    except RateLimitError:
+        logger.warning("AI API 触发限流")
+        return FALLBACK_REPLY
+    except APIConnectionError as e:
+        logger.error(f"AI API 连接失败: {e}")
+        return FALLBACK_REPLY
+    except Exception as e:
+        logger.error(f"AI 调用异常: {e}")
+        return FALLBACK_REPLY
 
 
 def score_reply(user_message, ai_reply):
@@ -125,7 +141,7 @@ def score_reply(user_message, ai_reply):
         score_data["total"] = int((score_data.get("accuracy", 0) + score_data.get("politeness", 0)) / 2)
         return score_data
     except Exception as e:
-        logger = __import__("logging").getLogger(__name__)
+        logger.warning(f"评分解析失败，使用默认值: {e}")
         return {
             "accuracy": 7,
             "politeness": 8,
@@ -150,7 +166,6 @@ def build_system_messages(user_query: str = None, use_rag: bool = True):
             kb = get_knowledge_base()
             knowledge_context = kb.build_context_for_query(user_query)
         except Exception as e:
-            logger = __import__("logging").getLogger(__name__)
             logger.warning(f"RAG 检索失败，回退到普通模式: {e}")
 
     if knowledge_context.strip():

@@ -101,12 +101,8 @@ class QQNotifier:
             self.send_group_message(message)
         
         # 后台线程异步执行，不阻塞主流程
-        # 注意：daemon=False 确保 Railway 不会在线程完成前杀掉它
         thread = threading.Thread(target=_async_send, daemon=False)
         thread.start()
-        # 给线程一点启动时间（不等待完成，只确保启动）
-        import time
-        time.sleep(0.1)
     
     def test_connection(self):
         """测试 QQ Bot 连接状态"""

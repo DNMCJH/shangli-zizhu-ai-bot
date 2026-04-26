@@ -1,6 +1,9 @@
 # 关键词匹配服务
 import json
 import os
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 # 默认关键词规则（针对上理资助场景）
@@ -65,7 +68,6 @@ class KeywordService:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     self.rules = json.load(f)
             except Exception as e:
-                logger = __import__("logging").getLogger(__name__)
                 logger.error(f"关键词配置加载失败: {e}")
                 self.rules = DEFAULT_KEYWORDS
         else:

@@ -2,6 +2,7 @@
 # 主入口：Flask 服务
 import os
 import sys
+import time
 import logging
 from flask import Flask, request, jsonify
 
@@ -22,6 +23,22 @@ from services.ai_service import chat, score_reply, build_system_messages
 from services.keyword_service import keyword_service
 from services.conversation_service import conversation_service
 from qq_bot.notifier import qq_notifier
+
+
+# ==================== 简易限流 ====================
+_rate_limit: dict[str, list[float]] = {}
+RATE_LIMIT_MAX = 10  # 每用户每分钟最多 10 条消息
+
+def _is_rate_limited(user_id: str) -> bool:
+    now = time.time()
+    if user_id not in _rate_limit:
+        _rate_limit[user_id] = []
+    timestamps = _rate_limit[user_id]
+    _rate_limit[user_id] = [t for t in timestamps if now - t < 60]
+    if len(_rate_limit[user_id]) >= RATE_LIMIT_MAX:
+        return True
+    _rate_limit[user_id].append(now)
+    return False
 
 
 # ==================== 微信回调路由 ====================
@@ -60,9 +77,18 @@ def wechat_callback():
         
         if not user_message:
             return ""
-        
+
+        # 消息长度限制
+        if len(user_message) > 500:
+            return build_text_reply(user_openid, None, "消息太长啦，请精简后再发送~（限500字以内）")
+
         logger.info(f"[{user_openid[:6]}...] {user_message}")
-        
+
+        # 限流检查
+        if _is_rate_limited(user_openid):
+            logger.warning(f"用户 {user_openid[:6]}... 触发限流")
+            return build_text_reply(user_openid, None, "您发送消息过于频繁，请稍后再试~")
+
         # ===== 处理链路 =====
         
         # 1. 关键词匹配（优先）
@@ -130,7 +156,10 @@ def wechat_callback():
     except Exception as e:
         logger.error(f"消息处理异常: {e}", exc_info=True)
         # 返回兜底回复
-        user_openid = get_user_openid(parse_xml(request.data)) if request.data else "unknown"
+        try:
+            user_openid = get_user_openid(parse_xml(request.data)) if request.data else "unknown"
+        except Exception:
+            user_openid = "unknown"
         return build_text_reply(user_openid, None, config.FALLBACK_REPLY)
 
 
@@ -198,8 +227,25 @@ def api_qq_send_test():
 
 @app.route("/api/health")
 def health_check():
-    """健康检查端点"""
-    return jsonify({"status": "healthy"})
+    """健康检查端点 - 检测核心依赖状态"""
+    checks = {"status": "healthy", "service": "shangli-zizhu-ai-bot"}
+
+    # 检查数据库
+    try:
+        conversation_service.get_stats_today()
+        checks["database"] = "ok"
+    except Exception as e:
+        checks["database"] = f"error: {e}"
+        checks["status"] = "degraded"
+
+    # 检查 QQ Bot
+    if qq_notifier.enabled:
+        ok, _ = qq_notifier.test_connection()
+        checks["qq_bot"] = "ok" if ok else "unreachable"
+    else:
+        checks["qq_bot"] = "disabled"
+
+    return jsonify(checks)
 
 
 # ==================== 知识库管理 API ====================
