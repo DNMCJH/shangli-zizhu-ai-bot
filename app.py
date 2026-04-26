@@ -19,9 +19,14 @@ import config
 from wechat.signature import check_signature
 from wechat.message_parser import parse_xml, build_text_reply, get_msg_type, get_text_content, get_user_openid
 from services.ai_service import chat, score_reply, build_system_messages
+from services.classifier import classify
 from services.keyword_service import keyword_service
 from services.conversation_service import conversation_service
+from services.topic_collector import record_gap, get_gaps, resolve_gap
 from qq_bot.notifier import qq_notifier
+
+HUMAN_REPLY = "您的问题已记录，将由人工客服为您处理。请耐心等待，或拨打资助管理中心电话咨询。"
+CONFIRM_SUFFIX = "\n\n💡 如需进一步帮助，请联系学校资助管理中心。"
 
 
 # ==================== 微信回调路由 ====================
@@ -82,55 +87,74 @@ def wechat_callback():
             
             return reply_xml
         
-        # 2. AI 对话（DeepSeek）
+        # 2. 分类器 — 识别投诉/敏感内容
+        classification = classify(user_message)
+        category = classification["category"]
+        logger.info(f"分类: {category}")
+
+        if classification["needs_human"]:
+            reply_xml = build_text_reply(user_openid, None, HUMAN_REPLY)
+            conversation_service.add_message(user_openid, "user", user_message)
+            conversation_service.log_interaction(
+                user_openid, user_message, HUMAN_REPLY, is_keyword=False,
+                score_data={"accuracy": 0, "politeness": 0, "total": 0, "reason": f"转人工: {category}"},
+                need_intervention=True
+            )
+            qq_notifier.notify_interaction(user_message, HUMAN_REPLY, {"accuracy": 0, "politeness": 0, "total": 0, "reason": f"⚠️ 分类为{category}，已转人工"})
+            return reply_xml
+
+        # 3. AI 对话（DeepSeek）
         conversation_service.add_message(user_openid, "user", user_message)
-        
-        # 获取历史上下文
         history = conversation_service.get_history(user_openid)
-        
-        # 构建消息列表（传入 user_message 用于 RAG 检索）
         messages = build_system_messages(user_query=user_message)
         for item in history:
             messages.append({"role": item["role"], "content": item["content"]})
-        
-        # 调用 DeepSeek
+
         ai_reply = chat(messages)
-        
-        # 保存 AI 回复到历史
         conversation_service.add_message(user_openid, "assistant", ai_reply)
-        
-        # 构建响应 XML
-        reply_xml = build_text_reply(user_openid, None, ai_reply)
-        
-        # 记录日志 + 评分 + QQ 异步通知
+
+        # 4. 同步评分 + 决策
+        score_data = score_reply(user_message, ai_reply)
+        action = score_data.get("action", "auto")
+        need_intervention = action in ("confirm", "human")
+
+        if action == "human":
+            final_reply = HUMAN_REPLY
+        elif action == "confirm":
+            final_reply = ai_reply + CONFIRM_SUFFIX
+        else:
+            final_reply = ai_reply
+
+        reply_xml = build_text_reply(user_openid, None, final_reply)
+
+        # 记录知识库盲区（资助咨询类 + 走了 AI 回答 = 知识库没覆盖到）
+        if category == "资助咨询":
+            record_gap(user_message, category, ai_reply, score_data.get("total", 0))
+
+        # 异步记录日志 + QQ 通知（评分已完成，只做 IO）
         def _async_log_and_notify():
             try:
-                score_data = score_reply(user_message, ai_reply)
-                need_intervention = score_data.get("total", 0) < config.SCORE_THRESHOLD
-                
                 conversation_service.log_interaction(
-                    user_openid, user_message, ai_reply,
-                    is_keyword=False,
-                    score_data=score_data,
+                    user_openid, user_message, final_reply,
+                    is_keyword=False, score_data=score_data,
                     need_intervention=need_intervention
                 )
-                
-                qq_notifier.notify_interaction(user_message, ai_reply, score_data)
-                
-                logger.info(f"评分: acc={score_data['accuracy']}, pol={score_data['politeness']}, total={score_data['total']}")
+                qq_notifier.notify_interaction(user_message, final_reply, score_data)
+                logger.info(f"评分: acc={score_data.get('accuracy')}, comp={score_data.get('completeness')}, risk={score_data.get('risk')}, total={score_data['total']}, action={action}")
             except Exception as e:
                 logger.error(f"异步处理失败: {e}")
-        
+
         import threading
-        thread = threading.Thread(target=_async_log_and_notify, daemon=False)
-        thread.start()
+        threading.Thread(target=_async_log_and_notify, daemon=False).start()
         
         return reply_xml
         
     except Exception as e:
         logger.error(f"消息处理异常: {e}", exc_info=True)
-        # 返回兜底回复
-        user_openid = get_user_openid(parse_xml(request.data)) if request.data else "unknown"
+        try:
+            user_openid = get_user_openid(parse_xml(request.data)) if request.data else "unknown"
+        except Exception:
+            user_openid = "unknown"
         return build_text_reply(user_openid, None, config.FALLBACK_REPLY)
 
 
@@ -302,6 +326,25 @@ def api_kb_init_sample():
     except Exception as e:
         logger.error(f"初始化知识库失败: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ==================== 知识库盲区 API ====================
+
+@app.route("/api/kb/gaps", methods=["GET"])
+def api_kb_gaps():
+    """查看知识库盲区（AI 裸答的资助咨询问题）"""
+    include_resolved = request.args.get("all", "false") == "true"
+    gaps = get_gaps(include_resolved=include_resolved)
+    return jsonify({"success": True, "count": len(gaps), "gaps": gaps})
+
+
+@app.route("/api/kb/gaps/<int:gap_id>/resolve", methods=["POST"])
+def api_kb_gap_resolve(gap_id):
+    """标记盲区问题为已处理"""
+    ok = resolve_gap(gap_id)
+    if ok:
+        return jsonify({"success": True, "message": f"盲区 #{gap_id} 已标记为已处理"})
+    return jsonify({"success": False, "error": "未找到该记录"}), 404
 
 
 # ==================== 爬虫管理 API ====================

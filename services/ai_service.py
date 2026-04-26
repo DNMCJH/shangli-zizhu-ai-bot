@@ -1,7 +1,10 @@
 # AI 服务封装（支持阿里云百炼 / DeepSeek 等兼容 OpenAI 格式的平台）
 import json
-from openai import OpenAI
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT
+import logging
+from openai import OpenAI, APITimeoutError, APIConnectionError, RateLimitError
+from config import AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_TIMEOUT, FALLBACK_REPLY
+
+logger = logging.getLogger(__name__)
 
 # 初始化客户端
 client = OpenAI(
@@ -51,7 +54,7 @@ RAG_SYSTEM_PROMPT_TEMPLATE = """你是"上理资助"微信公众号的智能助�
 4. 保持回复在 300 字以内（微信单条消息限制）
 5. 严禁泄露任何个人隐私信息"""
 
-# 评分 Prompt
+# 评分 Prompt（四维评估）
 SCORE_PROMPT = """你是一个客服质量评估员。请对以下公众号 AI 助手的回复进行评分。
 
 ## 用户提问：
@@ -60,77 +63,99 @@ SCORE_PROMPT = """你是一个客服质量评估员。请对以下公众号 AI �
 ## AI 回复：
 {ai_reply}
 
-## 请从两个维度打分（0-10分）并返回 JSON 格式：
+## 请从四个维度打分（0-10分）并返回 JSON 格式：
 
 ```json
 {{
-    "accuracy": <0-10分，回答是否准确解决了用户的问题>,
+    "accuracy": <0-10分，回答是否准确>,
     "politeness": <0-10分，回复是否礼貌得体>,
+    "completeness": <0-10分，回答是否完整覆盖问题>,
+    "risk": <0-10分，0=安全无风险，10=高风险需人工审核>,
     "reason": "<简要说明评分理由>"
 }}
 ```
 
 评分标准：
 - 准确性：10=完全准确有用 / 5=部分正确但不够具体 / 0=完全错误或无关
-- 礼貌度：10=非常专业亲切 / 5=基本合格但略显生硬 / 0=粗鲁或不恰当"""
+- 礼貌度：10=非常专业亲切 / 5=基本合格但略显生硬 / 0=粗鲁或不恰当
+- 完整性：10=完整覆盖所有要点 / 5=回答了部分 / 0=完全没回答
+- 风险：0=完全安全 / 5=有轻微风险 / 10=高风险（涉及敏感/隐私/可能误导）"""
 
 
 def chat(messages):
-    """
-    调用 AI（阿里云百炼 Qwen-Turbo）进行对话
-    
-    Args:
-        messages: 消息列表，格式 [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}]
-        
-    Returns:
-        str: AI 回复文本
-    """
-    response = client.chat.completions.create(
-        model=AI_MODEL,
-        messages=messages,
-        max_tokens=1000,
-        temperature=0.7,
-        timeout=AI_TIMEOUT,
-    )
-    return response.choices[0].message.content.strip()
+    try:
+        response = client.chat.completions.create(
+            model=AI_MODEL,
+            messages=messages,
+            max_tokens=1000,
+            temperature=0.7,
+            timeout=AI_TIMEOUT,
+        )
+        return response.choices[0].message.content.strip()
+    except (APITimeoutError, RateLimitError, APIConnectionError) as e:
+        logger.warning(f"AI 调用失败: {e}")
+        return FALLBACK_REPLY
+    except Exception as e:
+        logger.error(f"AI 调用异常: {e}")
+        return FALLBACK_REPLY
+
+
+SCORE_WEIGHTS = {
+    "accuracy": 0.30,
+    "completeness": 0.20,
+    "politeness": 0.15,
+    "risk": 0.35,
+}
 
 
 def score_reply(user_message, ai_reply):
     """
-    对 AI 回复进行质量评分
-    
-    Args:
-        user_message: 用户原始消息
-        ai_reply: AI 的回复
-        
+    对 AI 回复进行四维质量评分
+
     Returns:
-        dict: {accuracy: int, politeness: int, reason: str, total: int}
+        dict: {accuracy, politeness, completeness, risk, reason, total, action}
+              total 为 0-10 加权总分，action 为 auto/confirm/human
     """
     prompt = SCORE_PROMPT.format(user_message=user_message, ai_reply=ai_reply)
-    
-    messages = [
-        {"role": "user", "content": prompt}
-    ]
-    
+    messages = [{"role": "user", "content": prompt}]
+
     try:
         result_str = chat(messages)
-        # 尝试解析 JSON
-        # 清理可能的 markdown 包裹
         if "```json" in result_str:
             result_str = result_str.split("```json")[1].split("```")[0].strip()
         elif "```" in result_str:
             result_str = result_str.split("```")[1].split("```")[0].strip()
-            
+
         score_data = json.loads(result_str)
-        score_data["total"] = int((score_data.get("accuracy", 0) + score_data.get("politeness", 0)) / 2)
+        acc = float(score_data.get("accuracy", 5))
+        pol = float(score_data.get("politeness", 5))
+        comp = float(score_data.get("completeness", 5))
+        risk = float(score_data.get("risk", 0))
+
+        risk_inverted = 10.0 - risk
+        weighted = (
+            SCORE_WEIGHTS["accuracy"] * acc
+            + SCORE_WEIGHTS["completeness"] * comp
+            + SCORE_WEIGHTS["politeness"] * pol
+            + SCORE_WEIGHTS["risk"] * risk_inverted
+        )
+        total = round(weighted, 1)
+
+        score_data["total"] = total
+        if total >= 7:
+            score_data["action"] = "auto"
+        elif total >= 4:
+            score_data["action"] = "confirm"
+        else:
+            score_data["action"] = "human"
+
         return score_data
     except Exception as e:
-        logger = __import__("logging").getLogger(__name__)
+        logger.warning(f"评分解析失败，使用默认值: {e}")
         return {
-            "accuracy": 7,
-            "politeness": 8,
+            "accuracy": 7, "politeness": 8, "completeness": 7, "risk": 0,
             "reason": f"自动评分解析失败: {str(e)}",
-            "total": 7
+            "total": 7, "action": "auto",
         }
 
 
@@ -150,7 +175,6 @@ def build_system_messages(user_query: str = None, use_rag: bool = True):
             kb = get_knowledge_base()
             knowledge_context = kb.build_context_for_query(user_query)
         except Exception as e:
-            logger = __import__("logging").getLogger(__name__)
             logger.warning(f"RAG 检索失败，回退到普通模式: {e}")
 
     if knowledge_context.strip():

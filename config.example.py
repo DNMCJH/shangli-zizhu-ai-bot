@@ -50,6 +50,9 @@ MAX_CONVERSATION_ROUNDS = int(os.getenv("MAX_CONVERSATION_ROUNDS", "10"))
 # 评分配置
 SCORE_THRESHOLD = int(os.getenv("SCORE_THRESHOLD", "5"))
 
+# 分类器开关
+CLASSIFIER_ENABLED = os.getenv("CLASSIFIER_ENABLED", "True").lower() == "true"
+
 # 兜底回复
 FALLBACK_REPLY = os.getenv(
     "FALLBACK_REPLY",
